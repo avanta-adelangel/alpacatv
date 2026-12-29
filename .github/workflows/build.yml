@@ -1,0 +1,109 @@
+name: build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KODI_TAG: 21.3-Omega
+  NDK: 21.4.7075529   # what Team Kodi releases with (docs/README.Android.md)
+  DEPS: /opt/xbmc-depends
+
+jobs:
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {abi: arm, host: arm-linux-androideabi}
+          - {abi: arm64, host: aarch64-linux-android}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          set -eux
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo apt-get update -q
+          sudo apt-get install -yq autoconf automake libtool bison build-essential ccache curl flex gawk gettext git gperf \
+            lib32stdc++6 lib32z1 lib32z1-dev libcurl4-openssl-dev unzip zip zlib1g-dev
+          sudo mkdir -p "$DEPS" && sudo chown "$USER" "$DEPS"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" "platforms;android-34" "build-tools;33.0.1" > /dev/null
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          df -h /
+      - name: Kodi source
+        run: |
+          set -eux
+          git clone -q --depth 1 -b "$KODI_TAG" https://github.com/xbmc/xbmc.git kodi
+          python3 apply.py kodi "$GITHUB_RUN_NUMBER"
+      - name: Dependencies (cached)
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.DEPS }}
+          key: deps-${{ env.KODI_TAG }}-${{ env.NDK }}-${{ matrix.host }}-1
+      - name: Configure
+        run: |
+          set -eux
+          cd kodi/tools/depends
+          ./bootstrap
+          ./configure --with-tarballs="$HOME/tarballs" --host=${{ matrix.host }} --prefix="$DEPS" --disable-debug \
+            --with-sdk-path="$ANDROID_HOME" --with-ndk-path="$ANDROID_HOME/ndk/$NDK"
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          cd kodi/tools/depends
+          make -j"$(nproc)" > "$HOME/deps.log" 2>&1 || { tail -60 "$HOME/deps.log"; echo "=== retry, one job"; make 2>&1 | tail -150; }
+          tail -3 "$HOME/deps.log"
+      - name: Save dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.DEPS }}
+          key: deps-${{ env.KODI_TAG }}-${{ env.NDK }}-${{ matrix.host }}-1
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.host }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.host }}-
+      - name: Build Kodi
+        run: |
+          set -eux
+          export CCACHE_DIR="$HOME/.cache/ccache" CCACHE_MAXSIZE=1500M
+          make -C kodi/tools/depends/target/cmakebuildsys
+          # Android's bundle step copies this folder, named after the app; the dependencies only make share/kodi
+          mkdir -p "$DEPS/${{ matrix.host }}-21-release/share/alpacatv"
+          cd kodi/build && make -j"$(nproc)"
+      - name: Package
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KODI_ANDROID_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KODI_ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KODI_ANDROID_KEY_ALIAS: alpacatv
+        run: |
+          set -eu
+          export KODI_ANDROID_STORE_FILE="$RUNNER_TEMP/alpacatv.keystore"
+          trap 'rm -f "$KODI_ANDROID_STORE_FILE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_B64" | base64 -d > "$KODI_ANDROID_STORE_FILE")
+          make -C kodi/build apk
+          mkdir -p out
+          cp kodi/alpacatvapp-*-release.apk "out/AlpacaTV-${{ matrix.abi }}-$GITHUB_RUN_NUMBER.apk"
+          "$ANDROID_HOME/build-tools/33.0.1/aapt" dump badging out/*.apk | grep -E "^package|^application-label:|banner|native-code"
+          "$ANDROID_HOME/build-tools/33.0.1/apksigner" verify --print-certs out/*.apk | head -3
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AlpacaTV-${{ matrix.abi }}
+          path: out/*.apk
+          if-no-files-found: error

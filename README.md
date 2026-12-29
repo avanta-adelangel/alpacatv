@@ -1,0 +1,9 @@
+# AlpacaTV
+
+[Kodi](https://github.com/xbmc/xbmc) with its own name and icon and the [Pyrus (alpaca)](https://github.com/avanta-adelangel/pyrus) skin built in,
+for family and friends. Not affiliated with Team Kodi. GPL-2.0, like Kodi.
+
+This repo holds only the changes: `apply.py` lists and makes all of them, on the Kodi version named in `.github/workflows/build.yml`.
+Builds (Actions > build > Artifacts): `arm` for most Google TV devices, `arm64` for the rest.
+
+New icon: replace `branding/icon-source.png`, then `python3 branding/make.py branding/out` (needs ImageMagick).
