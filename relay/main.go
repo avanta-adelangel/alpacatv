@@ -28,6 +28,8 @@ func main() {
 	dir := flag.String("dir", "relay-state", "where the device's identity is kept")
 	key := flag.String("key", "", "file with a one-time auth key (first start only)")
 	dns := flag.String("dns", "", "DNS server, for systems without /etc/resolv.conf (Android)")
+	port := flag.Uint("port", 0, "fixed UDP port for the encrypted traffic, for a firewall rule (0 = any)")
+	verbose := flag.Bool("verbose", false, "log what Tailscale does")
 	flag.Parse()
 	if *name == "" || *to == "" {
 		log.Fatal("-name and -to are needed")
@@ -44,7 +46,10 @@ func main() {
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	s := &tsnet.Server{Hostname: *name, Dir: *dir, UserLogf: log.Printf}
+	s := &tsnet.Server{Hostname: *name, Dir: *dir, UserLogf: log.Printf, Port: uint16(*port)}
+	if *verbose {
+		s.Logf = log.Printf
+	}
 	if *key != "" {
 		b, err := os.ReadFile(*key)
 		if err != nil {
