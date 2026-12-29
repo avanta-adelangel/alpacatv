@@ -130,11 +130,21 @@ def collect(kodi):
 
 
 def fix_jellyfin(addon):
-    """Two faults that freeze AlpacaTV when a video plays while the library is still loading."""
+    """Faults that show when a video plays while the library is still loading."""
     # between two items the add-on handled Kodi's events with the video library locked: a "stop" among them waits for Kodi's
     # main thread, which waits for the video library
     edit(os.path.join(addon, "jellyfin_kodi", "helper", "wrapper.py"),
          "if xbmc.Monitor().waitForAbort(0.00001):", "if xbmc.Monitor().abortRequested():")
+    # a load that is cut short left its progress on the screen
+    edit(os.path.join(addon, "jellyfin_kodi", "helper", "wrapper.py"), """            result = func(self, dialog=dialog, *args, **kwargs)
+            dialog.close()
+
+            return result
+""", """            try:
+                return func(self, dialog=dialog, *args, **kwargs)
+            finally:
+                dialog.close()
+""")
     # a load that is cut short never ended: its download threads kept waiting for their turn
     downloader = os.path.join(addon, "jellyfin_kodi", "downloader.py")
     edit(downloader, """                thread_buffer.acquire()
