@@ -5,6 +5,7 @@ Kodi itself is not in this repo: the build fetches KODI_TAG and runs this on it.
  - name, app id, icons, TV banner, splash (branding/out, made by branding/make.py)
  - Pyrus and its helpers inside the app, Pyrus as the default skin (newest release of PYRUS)
  - the Jellyfin add-on (newest release) and the Python modules it needs
+ - two fixes in that add-on, see fix_jellyfin(): playing a video during the first load could freeze the app
  - PYRUS and Jellyfin's as trusted repositories: add-ons that ship in the app only take updates from trusted ones
  - SEED: at start the app copies these add-ons to where installed ones live
  - the Jellyfin add-on is off in a new installation: Pyrus asks for the invite code and sign-in, then turns it on
@@ -128,6 +129,35 @@ def collect(kodi):
     return list(done.values())
 
 
+def fix_jellyfin(addon):
+    """Two faults that freeze AlpacaTV when a video plays while the library is still loading."""
+    # between two items the add-on handled Kodi's events with the video library locked: a "stop" among them waits for Kodi's
+    # main thread, which waits for the video library
+    edit(os.path.join(addon, "jellyfin_kodi", "helper", "wrapper.py"),
+         "if xbmc.Monitor().waitForAbort(0.00001):", "if xbmc.Monitor().abortRequested():")
+    # a load that is cut short never ended: its download threads kept waiting for their turn
+    downloader = os.path.join(addon, "jellyfin_kodi", "downloader.py")
+    edit(downloader, """                thread_buffer.acquire()
+                return _get(url, params, server_id=server_id)
+""", """                thread_buffer.acquire()
+                if stopped.is_set():
+                    return None
+                return _get(url, params, server_id=server_id)
+""")
+    with open(downloader, encoding="utf-8") as fh:
+        text = fh.read()
+    start = text.index("            # process complete jobs\n")
+    end = text.index("                thread_buffer.release()\n", start) + len("                thread_buffer.release()\n")
+    loop = "".join("    " + line if line.strip() else line for line in text[start:end].splitlines(True))
+    edit(downloader, text[start:end], "            try:\n" + loop + """            finally:
+                stopped.set()
+                for _ in query_params:
+                    thread_buffer.release()
+""")
+    edit(downloader, "            thread_buffer = threading.Semaphore(dthreads)\n",
+         "            thread_buffer = threading.Semaphore(dthreads)\n            stopped = threading.Event()\n")
+
+
 def main():
     kodi, build = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0
     at = lambda *p: os.path.join(kodi, *p)
@@ -155,6 +185,7 @@ def main():
         if not os.path.exists(os.path.join(bundled, addon, "addon.xml")):
             sys.exit("%s: no addon.xml in its zip" % addon)
         print("bundled %s %s" % (addon, version))
+    fix_jellyfin(os.path.join(bundled, "plugin.video.jellyfin"))
     with zipfile.ZipFile(io.BytesIO(fetch(JELLYFIN_REPO))) as z:
         z.extractall(bundled)
     repo_xml = os.path.join(bundled, "repository.jellyfin.kodi", "addon.xml")
