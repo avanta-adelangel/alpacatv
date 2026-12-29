@@ -1,11 +1,14 @@
 package @APP_PACKAGE@;
 
+import android.app.Activity;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.RouteInfo;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -24,15 +27,16 @@ import org.json.JSONObject;
 
 /**
  * Private access to Jellyfin: keeps the program in relay/ running while the app is, and tells it about the network
- * (relay/app.go says what and why). A program of its own, not a library, so it cannot take Kodi down with it.
+ * (relay/app.go says what and why). Also keeps the screen on while the skin says so. A program of its own, not a library, so it cannot take Kodi down with it.
  */
 class AlpacaAccess
 {
   private static final String TAG = "AlpacaAccess";
   private static boolean started = false;
 
-  static synchronized void start(Context activity)
+  static synchronized void start(Activity activity)
   {
+    keepAwake(activity);
     if (started)
       return;
     started = true;
@@ -58,6 +62,25 @@ class AlpacaAccess
     };
     thread.setDaemon(true);
     thread.start();
+  }
+
+  /** The skin touches the file "awake" while a library loads: a TV that falls asleep stops the load. */
+  private static void keepAwake(final Activity activity)
+  {
+    final Handler handler = new Handler(Looper.getMainLooper());
+    handler.post(new Runnable()
+    {
+      @Override
+      public void run()
+      {
+        if (activity.isDestroyed())
+          return;
+        File folder = activity.getExternalFilesDir(null);
+        long age = folder == null ? Long.MAX_VALUE : System.currentTimeMillis() - new File(folder, ".@APP_NAME_LC@/access/awake").lastModified();
+        activity.getWindow().getDecorView().setKeepScreenOn(age < 120000); // apart from Kodi's own switch, for playback
+        handler.postDelayed(this, 30000);
+      }
+    });
   }
 
   private static void pause(long ms)

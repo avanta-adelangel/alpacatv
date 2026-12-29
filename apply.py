@@ -7,6 +7,7 @@ Kodi itself is not in this repo: the build fetches KODI_TAG and runs this on it.
  - the Jellyfin add-on (newest release) and the Python modules it needs
  - PYRUS and Jellyfin's as trusted repositories: add-ons that ship in the app only take updates from trusted ones
  - SEED: at start the app copies these add-ons to where installed ones live
+ - the Jellyfin add-on is off in a new installation: Pyrus asks for the invite code and sign-in, then turns it on
  - private access to Jellyfin: the program in relay/ (built into relay/out by the workflow) and AlpacaAccess.java, which runs it
 Every edit must match exactly once, so a new Kodi version that moved something stops the build here.
 """
@@ -162,7 +163,9 @@ def main():
     edit(repo_xml, ">%s</datadir>" % JELLYFIN_ROOT, ">%s</datadir>" % JELLYFIN)
     ids = [addon for _, addon, _ in addons] + ["repository.jellyfin.kodi"]
     edit(at("system", "addon-manifest.xml"), "  <addon>skin.estuary</addon>\n",
-         "  <addon>skin.estuary</addon>\n" + "".join("  <addon>%s</addon>\n" % a for a in ids))
+         "  <addon>skin.estuary</addon>\n" + "".join("  <addon%s>%s</addon>\n" % (' optional="true"' if a == "plugin.video.jellyfin" else "", a) for a in ids))
+    # Kodi turns every built-in add-on on when it first sees it, and at every start unless it is optional
+    edit(at("xbmc", "addons", "AddonDatabase.cpp"), "        enable = 1;\n", '        enable = id != "plugin.video.jellyfin";\n')
     edit(at("system", "settings", "settings.xml"), "<default>skin.estuary</default>", "<default>skin.applify</default>")
     # after Kodi's own copy step, which throws away skin pictures that are not packed in an .xbt
     edit(at("tools", "android", "packaging", "Makefile.in"), "\tcp -rfp assets/* ./xbmc/assets\n",
