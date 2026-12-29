@@ -1,0 +1,13 @@
+// Access rules of AlpacaTV's own tailnet (paste into Tailscale: Access controls). Everything not listed here is refused.
+{
+	"tagOwners": {
+		"tag:jellyfin": ["autogroup:admin"], // the gateway at home
+		"tag:alpacatv": ["autogroup:admin"], // everyone's TV
+	},
+	"grants": [
+		{"src": ["tag:alpacatv"], "dst": ["tag:jellyfin"], "ip": ["tcp:8096"]},
+	],
+	"tests": [
+		{"src": "tag:alpacatv", "accept": ["tag:jellyfin:8096"], "deny": ["tag:jellyfin:22", "tag:alpacatv:8096"]},
+	],
+}
