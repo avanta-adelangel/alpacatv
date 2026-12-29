@@ -28,7 +28,7 @@ jobs:
           - {abi: arm, host: arm-linux-androideabi}
           - {abi: arm64, host: aarch64-linux-android}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Tools
         run: |
           set -eux
@@ -47,7 +47,7 @@ jobs:
           python3 apply.py kodi "$GITHUB_RUN_NUMBER"
       - name: Dependencies (cached)
         id: deps
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: ${{ env.DEPS }}
           key: deps-${{ env.KODI_TAG }}-${{ env.NDK }}-${{ matrix.host }}-1
@@ -67,12 +67,12 @@ jobs:
           tail -3 "$HOME/deps.log"
       - name: Save dependencies
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: ${{ env.DEPS }}
           key: deps-${{ env.KODI_TAG }}-${{ env.NDK }}-${{ matrix.host }}-1
       - name: Compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: ~/.cache/ccache
           key: ccache-${{ matrix.host }}-${{ github.run_id }}
@@ -87,22 +87,22 @@ jobs:
           cd kodi/build && make -j"$(nproc)"
       - name: Package
         env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          KODI_ANDROID_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KODI_ANDROID_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KODI_ANDROID_KEY_ALIAS: alpacatv
+          KODI_ANDROID_STORE_PASSWORD: throwaway
+          KODI_ANDROID_KEY_PASSWORD: throwaway
+          KODI_ANDROID_KEY_ALIAS: throwaway
         run: |
           set -eu
-          export KODI_ANDROID_STORE_FILE="$RUNNER_TEMP/alpacatv.keystore"
-          trap 'rm -f "$KODI_ANDROID_STORE_FILE"' EXIT
-          (umask 077; printf '%s' "$KEYSTORE_B64" | base64 -d > "$KODI_ANDROID_STORE_FILE")
+          # Kodi's packaging insists on signing. The real key is not here: sign.sh signs again at home.
+          export KODI_ANDROID_STORE_FILE="$RUNNER_TEMP/throwaway.keystore"
+          keytool -genkeypair -keystore "$KODI_ANDROID_STORE_FILE" -storetype PKCS12 -alias throwaway -dname "CN=Unsigned AlpacaTV build" \
+            -keyalg RSA -keysize 2048 -validity 30 -storepass throwaway
           make -C kodi/build apk
           mkdir -p out
           cp kodi/alpacatvapp-*-release.apk "out/AlpacaTV-${{ matrix.abi }}-$GITHUB_RUN_NUMBER.apk"
           "$ANDROID_HOME/build-tools/33.0.1/aapt" dump badging out/*.apk | grep -E "^package|^application-label:|banner|native-code"
           "$ANDROID_HOME/build-tools/33.0.1/apksigner" verify --print-certs out/*.apk | head -3
           ls -la out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: AlpacaTV-${{ matrix.abi }}
           path: out/*.apk
