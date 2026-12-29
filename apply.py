@@ -4,14 +4,22 @@
 Kodi itself is not in this repo: the build fetches KODI_TAG and runs this on it. Changes, all of them:
  - name, app id, icons, TV banner, splash (branding/out, made by branding/make.py)
  - Pyrus and its helpers inside the app, Pyrus as the default skin (newest release of PYRUS)
- - PYRUS as a trusted repository: add-ons that ship in the app only take updates from trusted ones
+ - the Jellyfin add-on (newest release) and the Python modules it needs
+ - PYRUS and Jellyfin's as trusted repositories: add-ons that ship in the app only take updates from trusted ones
+ - SEED: at start the app copies these add-ons to where installed ones live
 Every edit must match exactly once, so a new Kodi version that moved something stops the build here.
 """
-import io, os, re, shutil, sys, urllib.request, zipfile
+import gzip, io, os, re, shutil, sys, urllib.request, zipfile
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+JELLYFIN_ROOT = "https://repo.jellyfin.org/releases/client/kodi"  # sends only apps named "Kodi" on to /py3, others get a 404
+JELLYFIN = JELLYFIN_ROOT + "/py3"
+JELLYFIN_REPO = "https://repo.jellyfin.org/files/client/kodi/repository.jellyfin.kodi.zip"
+OFFICIAL = "https://mirrors.kodi.tv/addons/omega"
 PYRUS = "https://raw.githubusercontent.com/avanta-adelangel/pyrus/main"
-ADDONS = ["skin.applify", "plugin.video.alpaca", "screensaver.alpaca", "repository.alpaca"]
+ADDONS = [(PYRUS, "skin.applify"), (PYRUS, "plugin.video.alpaca"), (PYRUS, "screensaver.alpaca"), (PYRUS, "repository.alpaca"),
+          (JELLYFIN, "plugin.video.jellyfin")]  # what they need comes from OFFICIAL, Jellyfin's repository add-on from JELLYFIN_REPO
 VERSION = {"APP_NAME": "AlpacaTV", "APP_PACKAGE": "com.delsaeng.alpacatv"}
 
 
@@ -24,9 +32,98 @@ def edit(path, old, new):
         fh.write(text.replace(old, new))
 
 
-def fetch(path):
-    with urllib.request.urlopen("%s/%s" % (PYRUS, path), timeout=60) as resp:
+SEED = """/* AlpacaTV: Pyrus and the Jellyfin add-on look for files under special://home/addons, where installed (and
+ * updated) add-ons live, not in the app's own special://xbmc/addons. So the ones that ship in the app are copied
+ * there, again whenever the app brings a newer version. addon.xml goes last: a copy cut short has none, so it
+ * is not taken for an add-on and is made again at the next start. */
+static bool CopyAddonFolder(const std::string& from, const std::string& to)
+{
+  CFileItemList items;
+  if (!XFILE::CDirectory::GetDirectory(from, items, "", XFILE::DIR_FLAG_NO_FILE_DIRS) ||
+      !XFILE::CDirectory::Create(to))
+    return false;
+  for (const auto& item : items)
+  {
+    std::string source = item->GetPath();
+    URIUtils::RemoveSlashAtEnd(source);
+    const std::string name = URIUtils::GetFileName(source);
+    if (item->m_bIsFolder)
+    {
+      if (!CopyAddonFolder(source + "/", to + name + "/"))
+        return false;
+    }
+    else if (name != "addon.xml" && !XFILE::CFile::Copy(source, to + name))
+      return false;
+  }
+  return true;
+}
+
+static void SeedBundledAddons()
+{
+  XFILE::CDirectory::Create("special://home/addons/");
+  for (const char* id : {@IDS@})
+  {
+    const std::string from = std::string("special://xbmc/addons/") + id + "/";
+    const std::string to = std::string("special://home/addons/") + id + "/";
+    const AddonInfoPtr bundled = CAddonInfoBuilder::Generate(from);
+    if (!bundled)
+      continue;
+    if (CFileUtils::Exists(to + "addon.xml", false))
+    {
+      const AddonInfoPtr installed = CAddonInfoBuilder::Generate(to);
+      if (installed && installed->Version() >= bundled->Version())
+        continue;
+    }
+    if (XFILE::CDirectory::Exists(to, false))
+      XFILE::CDirectory::RemoveRecursive(to);
+    const bool ok = CopyAddonFolder(from, to) && XFILE::CFile::Copy(from + "addon.xml", to + "addon.xml");
+    CLog::Log(ok ? LOGINFO : LOGERROR, "AlpacaTV: {} {} {}", ok ? "installed" : "could not install", id,
+              bundled->Version().asString());
+  }
+}
+
+"""
+
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=60) as resp:
         return resp.read()
+
+
+def index(repo):
+    data = fetch(repo + "/addons.xml.gz") if repo == OFFICIAL else fetch(repo + "/addons.xml")
+    root = ET.fromstring(gzip.decompress(data) if repo == OFFICIAL else data)
+    newest = {}
+    for a in root.iter("addon"):  # Jellyfin's lists every old version too
+        have = newest.get(a.get("id"))
+        if have is None or numbers(a) > numbers(have):
+            newest[a.get("id")] = a
+    return newest
+
+
+def numbers(addon):
+    return [int(n) for n in re.findall(r"\d+", re.split(r"[+~]", addon.get("version"))[0])]
+
+
+def collect(kodi):
+    """[(repository, id, version)]: ADDONS and everything they require that Kodi does not have itself."""
+    with open(os.path.join(kodi, "system", "addon-manifest.xml"), encoding="utf-8") as fh:
+        have = set(re.findall(r"<addon[^>]*>([^<]+)</addon>", fh.read()))
+    indexes = {repo: index(repo) for repo in (PYRUS, JELLYFIN, OFFICIAL)}
+    todo, done = list(ADDONS), {}
+    while todo:
+        repo, addon = todo.pop(0)
+        if addon in done:
+            continue
+        info = indexes[repo].get(addon)
+        if info is None:
+            sys.exit("%s is not in %s" % (addon, repo))
+        done[addon] = (repo, addon, info.get("version"))
+        for need in info.findall("requires/import"):
+            name = need.get("addon")
+            if need.get("optional") != "true" and name not in have and name not in [a for _, a in ADDONS]:
+                todo.append((OFFICIAL, name))
+    return list(done.values())
 
 
 def main():
@@ -43,23 +140,37 @@ def main():
         sys.exit("build number %d does not fit in VERSION_CODE" % build)
     edit(at("version.txt"), "VERSION_CODE %s\n" % ver["VERSION_CODE"], "VERSION_CODE %s.%s.%d\n" % (major, minor, build))
     edit(at("version.txt"), "ADDON_REPOS %s\n" % ver["ADDON_REPOS"],
-         "ADDON_REPOS %s,repository.alpaca|%s\n" % (ver["ADDON_REPOS"], PYRUS))
+         "ADDON_REPOS %s,repository.alpaca|%s,repository.jellyfin.kodi|%s\n" % (ver["ADDON_REPOS"], PYRUS, JELLYFIN))
 
     shutil.copytree(os.path.join(HERE, "branding", "out"), kodi, dirs_exist_ok=True)
 
-    versions = dict(re.findall(r'<addon\b[^>]*?\bid="([^"]+)"[^>]*?\bversion="([^"]+)"', fetch("addons.xml").decode()))
+    addons = collect(kodi)
     bundled = at("tools", "android", "packaging", "alpaca-addons")
     shutil.rmtree(bundled, ignore_errors=True)
-    for addon in ADDONS:
-        with zipfile.ZipFile(io.BytesIO(fetch("%s/%s-%s.zip" % (addon, addon, versions[addon])))) as z:
+    for repo, addon, version in addons:
+        with zipfile.ZipFile(io.BytesIO(fetch("%s/%s/%s-%s.zip" % (repo, addon, addon, version)))) as z:
             z.extractall(bundled)
-        print("bundled %s %s" % (addon, versions[addon]))
+        if not os.path.exists(os.path.join(bundled, addon, "addon.xml")):
+            sys.exit("%s: no addon.xml in its zip" % addon)
+        print("bundled %s %s" % (addon, version))
+    with zipfile.ZipFile(io.BytesIO(fetch(JELLYFIN_REPO))) as z:
+        z.extractall(bundled)
+    repo_xml = os.path.join(bundled, "repository.jellyfin.kodi", "addon.xml")
+    edit(repo_xml, ">%s/addons.xml<" % JELLYFIN_ROOT, ">%s/addons.xml<" % JELLYFIN)
+    edit(repo_xml, ">%s/addons.xml.md5<" % JELLYFIN_ROOT, ">%s/addons.xml.md5<" % JELLYFIN)
+    edit(repo_xml, ">%s</datadir>" % JELLYFIN_ROOT, ">%s</datadir>" % JELLYFIN)
+    ids = [addon for _, addon, _ in addons] + ["repository.jellyfin.kodi"]
     edit(at("system", "addon-manifest.xml"), "  <addon>skin.estuary</addon>\n",
-         "  <addon>skin.estuary</addon>\n" + "".join("  <addon>%s</addon>\n" % a for a in ADDONS))
+         "  <addon>skin.estuary</addon>\n" + "".join("  <addon>%s</addon>\n" % a for a in ids))
     edit(at("system", "settings", "settings.xml"), "<default>skin.estuary</default>", "<default>skin.applify</default>")
     # after Kodi's own copy step, which throws away skin pictures that are not packed in an .xbt
     edit(at("tools", "android", "packaging", "Makefile.in"), "\tcp -rfp assets/* ./xbmc/assets\n",
          "\tcp -rfp assets/* ./xbmc/assets\n\tcp -rfp $(CMAKE_SOURCE_DIR)/tools/android/packaging/alpaca-addons/* ./xbmc/assets/addons/\n")
+
+    manager = at("xbmc", "addons", "AddonManager.cpp")
+    edit(manager, "bool CAddonMgr::Init()\n{\n", SEED.replace("@IDS@", ", ".join('"%s"' % a for a in ids)) + "bool CAddonMgr::Init()\n{\n")
+    edit(manager, "  FindAddons();\n\n  //Ensure required", "  SeedBundledAddons();\n  FindAddons();\n\n  //Ensure required")
+    edit(manager, '#include "filesystem/Directory.h"\n', '#include "filesystem/Directory.h"\n#include "filesystem/File.h"\n')
 
 
 if __name__ == "__main__":
