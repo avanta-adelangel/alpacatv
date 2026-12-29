@@ -1,0 +1,29 @@
+[Unit]
+Description=AlpacaTV private access: tailnet port 8096 -> Jellyfin on this machine, nothing else
+After=network-online.target nftables.service jellyfin.service
+Wants=network-online.target
+Requires=nftables.service
+
+[Service]
+User=alpacatv
+StateDirectory=alpacatv-access
+StateDirectoryMode=0700
+# no firewall, no start
+ExecStartPre=+/usr/sbin/nft list chain inet alpacatv access
+ExecStart=/usr/local/bin/alpacatv-access -gateway -name jellyfin -to 127.0.0.1:8096 -dir /var/lib/alpacatv-access/state -port 41641
+Environment=HOME=/var/lib/alpacatv-access
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=/mnt /var/lib/jellyfin /etc/jellyfin
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallFilter=@system-service
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

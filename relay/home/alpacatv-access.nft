@@ -1,0 +1,22 @@
+# Runs on the Jellyfin machine. The access program (user "alpacatv") may talk to Jellyfin on this machine, to the
+# DNS server and to the internet (Tailscale). Nothing else on this machine or on the home network.
+# Only that user is limited: Jellyfin and everything else here are untouched.
+# Included from /etc/nftables.conf. DNS_SERVER is filled in at install.
+table inet alpacatv
+delete table inet alpacatv
+table inet alpacatv {
+	chain output {
+		type filter hook output priority 0; policy accept;
+		meta skuid alpacatv jump access
+	}
+	chain access {
+		ip daddr 127.0.0.1 tcp dport 8096 accept
+		ip daddr DNS_SERVER meta l4proto { tcp, udp } th dport 53 accept
+		ct state established,related accept
+		oif lo counter drop
+		ip daddr { 0.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 224.0.0.0/3 } counter drop comment "home networks"
+		meta nfproto ipv4 tcp dport { 80, 443 } accept
+		meta nfproto ipv4 meta l4proto udp accept
+		counter drop
+	}
+}
