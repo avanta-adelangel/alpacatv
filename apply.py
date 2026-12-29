@@ -7,6 +7,7 @@ Kodi itself is not in this repo: the build fetches KODI_TAG and runs this on it.
  - the Jellyfin add-on (newest release) and the Python modules it needs
  - PYRUS and Jellyfin's as trusted repositories: add-ons that ship in the app only take updates from trusted ones
  - SEED: at start the app copies these add-ons to where installed ones live
+ - private access to Jellyfin: the program in relay/ (built into relay/out by the workflow) and AlpacaAccess.java, which runs it
 Every edit must match exactly once, so a new Kodi version that moved something stops the build here.
 """
 import gzip, io, os, re, shutil, sys, urllib.request, zipfile
@@ -170,6 +171,18 @@ def main():
     manager = at("xbmc", "addons", "AddonManager.cpp")
     edit(manager, "bool CAddonMgr::Init()\n{\n", SEED.replace("@IDS@", ", ".join('"%s"' % a for a in ids)) + "bool CAddonMgr::Init()\n{\n")
     edit(manager, "  FindAddons();\n\n  //Ensure required", "  SeedBundledAddons();\n  FindAddons();\n\n  //Ensure required")
+    # Kodi's Android build names every Java file it takes, and fills in @APP_PACKAGE@
+    shutil.copy(os.path.join(HERE, "relay", "android", "AlpacaAccess.java.in"), at("tools", "android", "packaging", "xbmc", "src"))
+    edit(at("cmake", "scripts", "android", "Install.cmake"), "                  src/Main.java\n",
+         "                  src/Main.java\n                  src/AlpacaAccess.java\n")
+    edit(at("tools", "android", "packaging", "xbmc", "src", "Main.java.in"), "    super.onCreate(savedInstanceState);\n",
+         "    super.onCreate(savedInstanceState);\n    AlpacaAccess.start(this);\n")
+    # Android only lets an app run programs that were installed with it: as lib*.so, unpacked at install
+    edit(at("tools", "android", "packaging", "Makefile.in"), "\t$(STRIP) --strip-unneeded xbmc/lib/$(CPU)/*.so\n",
+         "\t$(STRIP) --strip-unneeded xbmc/lib/$(CPU)/*.so\n\tcp -fp %s/relay/out/$(CPU)/libalpacaaccess.so xbmc/lib/$(CPU)/\n" % HERE)
+    edit(at("tools", "android", "packaging", "xbmc", "AndroidManifest.xml.in"), "        android:hasCode=\"true\"\n",
+         "        android:hasCode=\"true\"\n        android:extractNativeLibs=\"true\"\n")
+
     edit(manager, '#include "filesystem/Directory.h"\n', '#include "filesystem/Directory.h"\n#include "filesystem/File.h"\n')
 
 

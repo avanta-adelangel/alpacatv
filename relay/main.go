@@ -1,7 +1,8 @@
-// relay: AlpacaTV's private way to Jellyfin, without a VPN on the device. A test program for now.
+// relay: AlpacaTV's private way to Jellyfin, without a VPN on the device.
 //
-//	relay -gateway -name jellyfin -to 10.0.0.2:8096   at home: tailnet port 8096 -> Jellyfin, nothing else
-//	relay -name tv -to jellyfin:8096                  on the device: 127.0.0.1:18096 -> tailnet -> the gateway
+//	relay -gateway -name jellyfin -to 127.0.0.1:8096   at home: tailnet port 8096 -> Jellyfin, nothing else
+//	relay -app DIR -name tv -to jellyfin:8096          inside AlpacaTV, started by AlpacaAccess.java (see app.go)
+//	relay -name tv -to jellyfin:8096                   on a device by hand: 127.0.0.1:18096 -> tailnet -> home
 //
 // The one-time key comes from the file in -key and is only needed the first time; the device's identity lives in -dir.
 package main
@@ -30,6 +31,7 @@ func main() {
 	dns := flag.String("dns", "", "DNS server, for systems without /etc/resolv.conf (Android)")
 	port := flag.Uint("port", 0, "fixed UDP port for the encrypted traffic, for a firewall rule (0 = any)")
 	verbose := flag.Bool("verbose", false, "log what Tailscale does")
+	app := flag.String("app", "", "run inside AlpacaTV; the folder shared with the skin")
 	flag.Parse()
 	if *name == "" || *to == "" {
 		log.Fatal("-name and -to are needed")
@@ -38,6 +40,10 @@ func main() {
 		log.Fatal("-listen must be a loopback address: anything else would share Jellyfin with the whole network")
 	}
 	envknob.SetNoLogsNoSupport() // no log upload to Tailscale
+	if *app != "" {
+		runApp(*app, *dir, *name, *local, *to, *verbose)
+		return
+	}
 	if *dns != "" {
 		net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(*dns, "53"))

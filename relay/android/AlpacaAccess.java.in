@@ -1,0 +1,165 @@
+package @APP_PACKAGE@;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.RouteInfo;
+import android.os.Build;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Private access to Jellyfin: keeps the program in relay/ running while the app is, and tells it about the network
+ * (relay/app.go says what and why). A program of its own, not a library, so it cannot take Kodi down with it.
+ */
+class AlpacaAccess
+{
+  private static final String TAG = "AlpacaAccess";
+  private static boolean started = false;
+
+  static synchronized void start(Context activity)
+  {
+    if (started)
+      return;
+    started = true;
+    final Context context = activity.getApplicationContext();
+    Thread thread = new Thread(TAG)
+    {
+      @Override
+      public void run()
+      {
+        while (true)
+        {
+          try
+          {
+            runOnce(context);
+          }
+          catch (Exception e)
+          {
+            Log.e(TAG, "failed", e);
+          }
+          pause(3000);
+        }
+      }
+    };
+    thread.setDaemon(true);
+    thread.start();
+  }
+
+  private static void pause(long ms)
+  {
+    try
+    {
+      Thread.sleep(ms);
+    }
+    catch (InterruptedException e)
+    {
+    }
+  }
+
+  private static void runOnce(final Context context) throws Exception
+  {
+    File shared = context.getExternalFilesDir(null);
+    if (shared == null)
+      throw new IOException("storage not ready");
+    String name = "tv-" + Build.MODEL.toLowerCase().replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+    ProcessBuilder builder = new ProcessBuilder(
+        context.getApplicationInfo().nativeLibraryDir + "/libalpacaaccess.so",
+        "-app", new File(shared, ".@APP_NAME_LC@/access").getPath(),
+        "-dir", new File(context.getFilesDir(), "access").getPath(),
+        "-name", name, "-to", "jellyfin:8096");
+    builder.environment().put("HOME", context.getFilesDir().getPath());
+    builder.environment().put("TMPDIR", context.getCacheDir().getPath());
+    builder.redirectErrorStream(true);
+    final Process process = builder.start();
+
+    Thread feeder = new Thread(TAG + "Network")
+    {
+      @Override
+      public void run()
+      {
+        String last = "";
+        try (OutputStream out = process.getOutputStream())
+        {
+          while (true)
+          {
+            String now = describe(context);
+            if (!now.equals(last))
+            {
+              out.write((now + "\n").getBytes(StandardCharsets.UTF_8));
+              out.flush();
+              last = now;
+            }
+            Thread.sleep(3000);
+          }
+        }
+        catch (Exception e)
+        {
+          Log.i(TAG, "network feed ended: " + e);
+        }
+      }
+    };
+    feeder.setDaemon(true);
+    feeder.start();
+
+    try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8)))
+    {
+      String line;
+      while ((line = reader.readLine()) != null)
+        Log.i(TAG, line);
+    }
+    finally
+    {
+      process.destroy();
+      feeder.interrupt();
+      Log.i(TAG, "ended: " + process.waitFor());
+    }
+  }
+
+  private static String describe(Context context) throws Exception
+  {
+    JSONObject all = new JSONObject();
+    if (Build.VERSION.SDK_INT >= 23)
+    {
+      ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+      Network network = manager.getActiveNetwork();
+      LinkProperties link = network == null ? null : manager.getLinkProperties(network);
+      if (link != null)
+      {
+        all.put("Default", link.getInterfaceName());
+        for (RouteInfo route : link.getRoutes())
+        {
+          InetAddress gateway = route.getGateway();
+          if (route.isDefaultRoute() && gateway != null && gateway.getAddress().length == 4)
+            all.put("Gateway", gateway.getHostAddress());
+        }
+      }
+    }
+    JSONArray list = new JSONArray();
+    for (NetworkInterface each : Collections.list(NetworkInterface.getNetworkInterfaces()))
+    {
+      if (!each.isUp())
+        continue;
+      JSONArray addresses = new JSONArray();
+      for (InterfaceAddress address : each.getInterfaceAddresses())
+        addresses.put(address.getAddress().getHostAddress().split("%")[0] + "/" + address.getNetworkPrefixLength());
+      list.put(new JSONObject().put("Name", each.getName()).put("Index", each.getIndex()).put("MTU", each.getMTU())
+          .put("Loopback", each.isLoopback()).put("P2P", each.isPointToPoint()).put("Addrs", addresses));
+    }
+    return all.put("Interfaces", list).toString();
+  }
+}

@@ -25,8 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {abi: arm, host: arm-linux-androideabi}
-          - {abi: arm64, host: aarch64-linux-android}
+          - {abi: arm, cpu: armeabi-v7a, host: arm-linux-androideabi}
+          - {abi: arm64, cpu: arm64-v8a, host: aarch64-linux-android}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - name: Tools
@@ -45,6 +45,9 @@ jobs:
           set -eux
           git clone -q --depth 1 -b "$KODI_TAG" https://github.com/xbmc/xbmc.git kodi
           python3 apply.py kodi "$GITHUB_RUN_NUMBER"
+      - name: Private access (relay/)
+        # Go fetches the exact version named in go.mod, and checks it and every library against its public checksum log and go.sum
+        run: GOTOOLCHAIN=auto ANDROID_NDK="$ANDROID_HOME/ndk/$NDK" relay/build.sh ${{ matrix.cpu }}
       - name: Dependencies (cached)
         id: deps
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
@@ -100,6 +103,8 @@ jobs:
           mkdir -p out
           cp kodi/alpacatvapp-*-release.apk "out/AlpacaTV-${{ matrix.abi }}-$GITHUB_RUN_NUMBER.apk"
           "$ANDROID_HOME/build-tools/33.0.1/aapt" dump badging out/*.apk | grep -E "^package|^application-label:|banner|native-code"
+          unzip -l out/*.apk | grep "lib/${{ matrix.cpu }}/libalpacaaccess.so"
+          "$ANDROID_HOME/build-tools/33.0.1/aapt" dump xmltree out/*.apk AndroidManifest.xml | grep "extractNativeLibs.*0xffffffff"
           "$ANDROID_HOME/build-tools/33.0.1/apksigner" verify --print-certs out/*.apk | head -3
           ls -la out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
